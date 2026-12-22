@@ -3,7 +3,7 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Lenis from 'lenis';
 import { ShoeScene } from './three-scene.js';
-import { setScrollOrigin, resetScrollAnimation } from './scroll-animation.js';
+import { tickScrollAnimation } from './scroll-animation.js';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -24,23 +24,21 @@ document.documentElement.classList.add('js-loading');
 /* -------------------------------------------------------------------------- */
 /*  Lenis smooth scroll                                                       */
 /* -------------------------------------------------------------------------- */
-const lenis = new Lenis({
-  lerp: REDUCED ? 1 : 0.16,
-  wheelMultiplier: 1.08,
-  touchMultiplier: 1,
-  smoothWheel: !REDUCED,
-  autoRaf: false,
-  respectReducedMotion: false,
-});
+let lenis = null;
+if (!REDUCED) {
+  lenis = new Lenis({
+    lerp: 0.12,
+    wheelMultiplier: 1.0,
+    touchMultiplier: 1,
+    smoothWheel: true,
+  });
 
-lenis.on('scroll', ScrollTrigger.update);
-
-gsap.ticker.add((time) => {
-  lenis.raf(time * 1000);
-});
-gsap.ticker.lagSmoothing(0);
-
-ScrollTrigger.addEventListener('refresh', () => lenis.resize());
+  lenis.on('scroll', ScrollTrigger.update);
+  gsap.ticker.add((time) => {
+    lenis.raf(time * 1000);
+  });
+  gsap.ticker.lagSmoothing(0);
+}
 
 window.lenis = lenis;
 
@@ -91,42 +89,9 @@ const scene = new ShoeScene({
 const MODEL_URL = `${import.meta.env.BASE_URL}models/shoe.glb`;
 scene.load(MODEL_URL);
 
-/* -------------------------------------------------------------------------- */
-/*  Hero slot -> world projection                                             */
-/* -------------------------------------------------------------------------- */
-const heroState = {
-  worldX: 0,
-  worldY: 0,
-  scale: 1,
-};
-
-function computeHeroPlacement() {
-  const worldH = scene.worldHeightAtZ0();
-  const worldW = worldH * scene.camera.aspect;
-  const isMobile = window.matchMedia('(max-width: 900px)').matches;
-  const targetFrac = isMobile ? 0.72 : 0.52;
-  const desiredWorldWidth = worldW * targetFrac;
-  heroState.scale = desiredWorldWidth / 3.4;
-  heroState.worldX = 0;
-  heroState.worldY = 0;
-}
-
-function applyHeroPlacement() {
-  computeHeroPlacement();
-  scene.shoePivot.position.set(0, 0, 0);
-  setScrollOrigin({
-    x: heroState.worldX,
-    y: heroState.worldY,
-    z: 0,
-    rx: 0.08,
-    ry: -0.15,
-    rz: -0.04,
-    scale: heroState.scale,
-  });
-  resetScrollAnimation();
-}
-
-applyHeroPlacement();
+scene.setScrollDriver((root, dt) => {
+  tickScrollAnimation(root, dt, { reducedMotion: REDUCED });
+});
 
 /* -------------------------------------------------------------------------- */
 /*  When the shoe is ready                                                    */
@@ -135,30 +100,20 @@ let built = false;
 let loadAttempts = 0;
 
 function onShoeReady(shoe) {
-  if (!shoe) {
+  if (!shoe && loadAttempts < 1) {
     loadAttempts += 1;
-    if (loadAttempts < 2) {
-      loaderStat.textContent = 'RETRYING 3D MODEL';
-      gsap.delayedCall(0.8, () => scene.load(MODEL_URL));
-      return;
-    }
-    hideLoader();
+    loaderStat.textContent = 'RETRYING 3D MODEL';
+    gsap.delayedCall(0.8, () => scene.load(MODEL_URL));
     return;
   }
-
-  applyHeroPlacement();
   hideLoader();
 
   const start = () => {
-    applyHeroPlacement();
     if (!built) {
       buildTimelines();
       built = true;
     }
-    requestAnimationFrame(() => {
-      lenis.resize();
-      ScrollTrigger.refresh();
-    });
+    ScrollTrigger.refresh();
   };
 
   if (document.fonts && document.fonts.ready) {
@@ -173,38 +128,15 @@ function onShoeReady(shoe) {
 /* -------------------------------------------------------------------------- */
 function buildTimelines() {
   buildEditorialReveals();
-  buildHeroPin();
-  buildSpeedMoment();
   buildParallax();
   buildStoryZ();
 
-  ScrollTrigger.addEventListener('refreshInit', () => {
-    computeHeroPlacement();
-    setScrollOrigin({
-      x: heroState.worldX,
-      y: heroState.worldY,
-      z: 0,
-      rx: 0.08,
-      ry: -0.15,
-      rz: -0.04,
-      scale: heroState.scale,
-    });
-  });
+  if (REDUCED) return;
+
+  buildSpeedMoment();
 }
 
-/* Extra scroll room in the hero so the 3D clip has time to start. */
-function buildHeroPin() {
-  ScrollTrigger.create({
-    trigger: '.hero',
-    start: 'top top',
-    end: '+=1400',
-    pin: true,
-    pinSpacing: true,
-    anticipatePin: 1,
-  });
-}
-
-/* --------- SPEED MOMENT: HTML streaks (shoe motion lives on the clip) --- */
+/* --------- SPEED MOMENT: HTML streaks (shoe path is keyframe-owned) ------ */
 function buildSpeedMoment() {
   const streaks = gsap.utils.toArray('.speed-moment__streaks span');
   gsap.timeline({
@@ -345,17 +277,13 @@ let resizeRAF = null;
 window.addEventListener('resize', () => {
   if (resizeRAF) cancelAnimationFrame(resizeRAF);
   resizeRAF = requestAnimationFrame(() => {
-    applyHeroPlacement();
     ScrollTrigger.refresh();
   });
 });
 
 if (document.fonts && document.fonts.ready) {
   document.fonts.ready.then(() => {
-    if (built) {
-      computeHeroPlacement();
-      ScrollTrigger.refresh();
-    }
+    if (built) ScrollTrigger.refresh();
   });
 }
 
@@ -372,11 +300,11 @@ document.querySelectorAll('a[href^="#"]').forEach((a) => {
   });
 });
 
-gsap.delayedCall(18, () => {
+/* Safety: if GLB is slow or fails, never trap the user behind the loader. */
+gsap.delayedCall(20, () => {
   if (!loaderEl.classList.contains('is-hidden')) {
     hideLoader();
     if (!built) {
-      applyHeroPlacement();
       buildTimelines();
       built = true;
       ScrollTrigger.refresh();

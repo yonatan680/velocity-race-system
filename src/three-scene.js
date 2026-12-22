@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { tickScrollAnimation } from './scroll-animation.js';
 
 /**
  * Premium studio 3D scene for the racing shoe.
@@ -25,6 +24,7 @@ export class ShoeScene {
     this.clock = new THREE.Clock();
     this._raf = null;
     this._ready = false;
+    this._scrollDriver = null;
 
     // idle motion accumulators (kept separate & additive)
     this.idle = { y: 0, z: 0 };
@@ -78,7 +78,7 @@ export class ShoeScene {
   _initCamera() {
     const aspect = window.innerWidth / window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(36, aspect, 0.1, 100);
-    this.camera.position.set(0, 0, 7);
+    this.camera.position.set(0, 0, this._cameraDistance(aspect));
     this.camera.lookAt(0, 0, 0);
   }
 
@@ -136,7 +136,8 @@ export class ShoeScene {
         if (evt.lengthComputable) {
           this.onProgress(evt.loaded / evt.total);
         } else {
-          this.onProgress(Math.min(0.9, (evt.loaded || 0) / (1.5 * 1024 * 1024)));
+          // stream without content-length: nudge progress forward
+          this.onProgress(Math.min(0.9, (evt.loaded || 0) / (6 * 1024 * 1024)));
         }
       },
       (err) => {
@@ -258,25 +259,44 @@ export class ShoeScene {
     return 2 * Math.tan((this.camera.fov * Math.PI) / 180 / 2) * dist;
   }
 
+  /**
+   * Desktop keeps the original distance (7). On narrow portrait screens the
+   * camera pulls back so the 3.4-unit shoe spans ~80% of the screen width
+   * instead of overflowing it.
+   */
+  _cameraDistance(aspect) {
+    const halfFov = (36 * Math.PI) / 180 / 2;
+    const fit = 3.4 / 0.8 / (2 * Math.tan(halfFov) * aspect);
+    return Math.max(7, fit);
+  }
+
   /* --------------------------------------------------------------- resize */
   _onResize() {
     this.isMobile = window.matchMedia('(max-width: 900px)').matches;
     this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.position.z = this._cameraDistance(this.camera.aspect);
     this.camera.updateProjectionMatrix();
     this._setSize();
+  }
+
+  setScrollDriver(fn) {
+    this._scrollDriver = fn;
   }
 
   /* ---------------------------------------------------------------- loop */
   _animate() {
     this._raf = requestAnimationFrame(this._animate);
-    const dt = this.clock.getDelta();
+    const dt = Math.min(this.clock.getDelta(), 0.05);
     const t = this.clock.elapsedTime;
 
-    tickScrollAnimation(this.shoeRoot, dt, { reducedMotion: false });
+    if (this._scrollDriver && this.shoeRoot) {
+      this._scrollDriver(this.shoeRoot, dt);
+    }
 
     if (this._ready && this.shoe && !this.reducedMotion) {
-      this.idle.y = Math.sin(t * (Math.PI / 1.8)) * 0.045;
-      this.idle.z = Math.sin(t * 0.6) * 0.015;
+      // idle floating + breathing — additive on the mesh, independent of scroll
+      this.idle.y = Math.sin(t * (Math.PI / 1.8)) * 0.028;
+      this.idle.z = Math.sin(t * 0.6) * 0.01;
       this.shoe.position.y = this._shoeBaseY + this.idle.y;
       this.shoe.rotation.z = this.idle.z;
     }
